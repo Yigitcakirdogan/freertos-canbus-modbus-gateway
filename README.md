@@ -38,7 +38,7 @@ flowchart TB
     Q_CAN --> T_CAN
     T_CAN -- "Unpack Signals" --> MUTEX
     MUTEX <--> REG_BANK
-    T_MB -- "FC03/04/06/10" --> MUTEX
+    T_MB -- "FC03/04/06/10/17" --> MUTEX
     T_MB -- "Command Setpoints" --> CAN_TX
     UART_DMA <--> T_MB
     T_CAN & T_MB -. "wdt_task_checkin()" .-> T_WDT
@@ -53,7 +53,7 @@ flowchart TB
 | :--- | :---: | :---: | :---: | :--- |
 | `vTaskWatchdogSupervisor` | `5` (Highest) | `100 ms` Periodic | `128` | Verifies bitmask check-ins from all worker tasks before kicking `IWDG`. |
 | `vTaskCanProcessor` | `4` | Event (`xCanRxQueue`) + `20 ms` Timeout | `256` | Decodes CAN 2.0B telemetry frames, monitors node heartbeats, updates Input Registers. |
-| `vTaskModbusSlave` | `3` | Event (`3.5T` Frame Silence) | `256` | Validates Modbus RTU CRC-16, executes `FC03`/`FC04`/`FC06`/`FC10`, queues CAN setpoint frames. |
+| `vTaskModbusSlave` | `3` | Event (`3.5T` Frame Silence) | `256` | Validates Modbus RTU CRC-16, executes `FC03`/`FC04`/`FC06`/`FC10`/`FC17`, queues CAN setpoint frames. |
 | `vTaskDiagnostics` | `1` (Lowest) | `1000 ms` Periodic | `192` | Tracks bus error counters, CRC failures, and stack high-watermarks. |
 
 ---
@@ -67,9 +67,16 @@ flowchart TB
 | `0x180` | `INV_STATUS_1` | DC Bus Voltage (dV) | `0.1 V/bit`, Unsigned | `Input Reg 0x0002` | Read-Only (`FC04`) |
 | `0x280` | `BMS_PACK_STAT` | Pack Current (dA) | `0.1 A/bit`, Signed | `Input Reg 0x0003` | Read-Only (`FC04`) |
 | `0x280` | `BMS_PACK_STAT` | State of Charge (%) | `0.5 %/bit`, Unsigned | `Input Reg 0x0004` | Read-Only (`FC04`) |
-| `0x200` | `INV_CMD_SET` | Target Torque (`Nm*10`) | `0.1 Nm/bit` | `Holding Reg 0x0000` | Read/Write (`FC03/06/10`) |
-| `0x200` | `INV_CMD_SET` | Max Speed Limit (RPM) | `1 rpm/bit` | `Holding Reg 0x0001` | Read/Write (`FC03/06/10`) |
-| `0x200` | `INV_CMD_SET` | Enable / Fault Reset | Bitmask (`Bit 0: EN, Bit 1: RST`) | `Holding Reg 0x0002` | Read/Write (`FC03/06/10`) |
+| `0x200` | `INV_CMD_SET` | Target Torque (`Nm*10`) | `0.1 Nm/bit` | `Holding Reg 0x0000` | Read/Write (`FC03/06/10/17`) |
+| `0x200` | `INV_CMD_SET` | Max Speed Limit (RPM) | `1 rpm/bit` | `Holding Reg 0x0001` | Read/Write (`FC03/06/10/17`) |
+| `0x200` | `INV_CMD_SET` | Enable / Fault Reset | Bitmask (`Bit 0: EN, Bit 1: RST`) | `Holding Reg 0x0002` | Read/Write (`FC03/06/10/17`) |
+
+### Read/write holding registers (FC17)
+
+Function `0x17` checks both ranges before writing, then reads the holding registers
+in the same request. Overlapping addresses return the newly written values.
+The gateway maps 16 holding registers. Read input telemetry separately with `0x04`.
+See [Modbus Application Protocol V1.1b3, §6.17](https://www.modbus.org/docs/Modbus_Application_Protocol_V1_1b3.pdf#page=38).
 
 ---
 

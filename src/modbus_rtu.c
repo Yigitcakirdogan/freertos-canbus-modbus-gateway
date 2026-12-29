@@ -35,6 +35,30 @@ static size_t append_crc_and_finish(uint8_t *tx_frame, size_t payload_len)
     return payload_len + 2U;
 }
 
+static size_t build_register_response(modbus_rtu_slave_t *ctx, uint8_t fc,
+                                      const uint16_t *regs, uint16_t count, uint8_t *tx_frame)
+{
+    tx_frame[0] = ctx->slave_address;
+    tx_frame[1] = fc;
+    tx_frame[2] = (uint8_t)(count * 2U);
+
+    size_t idx = 3U;
+    for (uint16_t i = 0U; i < count; i++) {
+        tx_frame[idx++] = (uint8_t)(regs[i] >> 8U);
+        tx_frame[idx++] = (uint8_t)(regs[i] & 0xFFU);
+    }
+
+    ctx->reg_bank->modbus_requests_ok++;
+    return append_crc_and_finish(tx_frame, idx);
+}
+
+static void write_registers(uint16_t *regs, const uint8_t *data, uint16_t count)
+{
+    for (uint16_t i = 0U; i < count; i++) {
+        regs[i] = ((uint16_t)data[2U * i] << 8U) | data[2U * i + 1U];
+    }
+}
+
 static size_t build_exception_response(modbus_rtu_slave_t *ctx,
                                        uint8_t function_code,
                                        uint8_t exception_code,
@@ -110,19 +134,7 @@ size_t modbus_rtu_process_frame(modbus_rtu_slave_t *ctx,
             return build_exception_response(ctx, fc, MODBUS_EX_ILLEGAL_DATA_ADDRESS, tx_frame);
         }
 
-        tx_frame[0] = ctx->slave_address;
-        tx_frame[1] = fc;
-        tx_frame[2] = (uint8_t)(reg_count * 2U);
-
-        size_t idx = 3U;
-        for (uint16_t i = 0U; i < reg_count; i++) {
-            uint16_t val = bank[start_addr + i];
-            tx_frame[idx++] = (uint8_t)((val >> 8U) & 0xFFU);
-            tx_frame[idx++] = (uint8_t)(val & 0xFFU);
-        }
-
-        ctx->reg_bank->modbus_requests_ok++;
-        return append_crc_and_finish(tx_frame, idx);
+        return build_register_response(ctx, fc, &bank[start_addr], reg_count, tx_frame);
     }
 
     case MODBUS_FC_WRITE_SINGLE_REGISTER: {
@@ -163,11 +175,7 @@ size_t modbus_rtu_process_frame(modbus_rtu_slave_t *ctx,
             return build_exception_response(ctx, fc, MODBUS_EX_ILLEGAL_DATA_ADDRESS, tx_frame);
         }
 
-        for (uint16_t i = 0U; i < reg_count; i++) {
-            size_t offset = 7U + ((size_t)i * 2U);
-            ctx->reg_bank->holding_regs[start_addr + i] =
-                ((uint16_t)rx_frame[offset] << 8U) | rx_frame[offset + 1U];
-        }
+        write_registers(&ctx->reg_bank->holding_regs[start_addr], &rx_frame[7], reg_count);
 
         if (ctx->on_holding_reg_written != NULL) {
             ctx->on_holding_reg_written(start_addr, reg_count);
@@ -176,6 +184,38 @@ size_t modbus_rtu_process_frame(modbus_rtu_slave_t *ctx,
         memcpy(tx_frame, rx_frame, 6U);
         ctx->reg_bank->modbus_requests_ok++;
         return append_crc_and_finish(tx_frame, 6U);
+    }
+
+    case MODBUS_FC_READ_WRITE_MULTIPLE_REGISTERS: {
+        /* 11 header bytes, at least one register, then the RTU CRC. */
+        if (rx_len < 15U) {
+            return build_exception_response(ctx, fc, MODBUS_EX_ILLEGAL_DATA_VALUE, tx_frame);
+        }
+
+        uint16_t read_addr   = ((uint16_t)rx_frame[2] << 8U) | rx_frame[3];
+        uint16_t read_count  = ((uint16_t)rx_frame[4] << 8U) | rx_frame[5];
+        uint16_t write_addr  = ((uint16_t)rx_frame[6] << 8U) | rx_frame[7];
+        uint16_t write_count = ((uint16_t)rx_frame[8] << 8U) | rx_frame[9];
+        uint8_t  byte_count  = rx_frame[10];
+
+        if ((read_count == 0U) || (read_count > 125U) ||
+            (write_count == 0U) || (write_count > 121U) ||
+            (byte_count != write_count * 2U) || (rx_len != 13U + byte_count)) {
+            return build_exception_response(ctx, fc, MODBUS_EX_ILLEGAL_DATA_VALUE, tx_frame);
+        }
+        if (((uint32_t)read_addr + read_count > GATEWAY_HOLDING_REG_COUNT) ||
+            ((uint32_t)write_addr + write_count > GATEWAY_HOLDING_REG_COUNT)) {
+            return build_exception_response(ctx, fc, MODBUS_EX_ILLEGAL_DATA_ADDRESS, tx_frame);
+        }
+
+        /* Both ranges are valid. Overlapping reads must see the new values. */
+        uint16_t *bank = ctx->reg_bank->holding_regs;
+        write_registers(&bank[write_addr], &rx_frame[11], write_count);
+        size_t len = build_register_response(ctx, fc, &bank[read_addr], read_count, tx_frame);
+        if (ctx->on_holding_reg_written != NULL) {
+            ctx->on_holding_reg_written(write_addr, write_count);
+        }
+        return len;
     }
 
     default:

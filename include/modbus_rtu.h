@@ -1,7 +1,7 @@
 /**
  * @file    modbus_rtu.h
  * @author  Yigit Cakirdogan
- * @brief   Deterministic Modbus RTU Slave protocol engine (FC03, FC04, FC06, FC10).
+ * @brief   Deterministic Modbus RTU Slave protocol engine (FC03, FC04, FC06, FC10, FC17).
  */
 
 #ifndef MODBUS_RTU_H
@@ -20,6 +20,7 @@ extern "C" {
 #define MODBUS_FC_READ_INPUT_REGISTERS     0x04U
 #define MODBUS_FC_WRITE_SINGLE_REGISTER    0x06U
 #define MODBUS_FC_WRITE_MULTIPLE_REGISTERS 0x10U
+#define MODBUS_FC_READ_WRITE_MULTIPLE_REGISTERS 0x17U
 
 /* Standard Modbus Exception Codes */
 #define MODBUS_EX_ILLEGAL_FUNCTION         0x01U
@@ -46,6 +47,8 @@ bool modbus_rtu_init(modbus_rtu_slave_t *ctx,
 
 /**
  * @brief Process a received Modbus RTU ADU frame and generate the response ADU.
+ * @note  FC17 writes holding registers before reading them, then notifies the
+ *        write callback. Callers sharing the bank must serialize access.
  * @param  ctx       Pointer to slave context.
  * @param  rx_frame  Pointer to incoming RTU frame (including 2-byte CRC).
  * @param  rx_len    Length of incoming frame in bytes.
